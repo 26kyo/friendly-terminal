@@ -34,5 +34,5 @@ bash /tmp/easy-terminal/easy-terminal/scripts/install_easy_terminal.sh
 ```
 
 - **macOS 推荐可选依赖**：`brew install tmux coreutils fzf`（解锁 `tmux`、`gls -v` 自然排序与 `Ctrl+R` 模糊历史搜索）。
-- **macOS 快捷键提示**：`Ctrl+b y` 开箱即用；若希望直接按 `Option+y`，请在 Terminal.app / iTerm2 设置中将 Option 键设为 `Esc+`。
+- **macOS 快捷键提示**：无需修改 Terminal.app / iTerm2 / Cursor 的任何 Option 键设置，英文输入法下在 `tmux` 内直接按 **`Option+y`** 即可复制上一条输出（`Ctrl+b y` 全输入法通用）；若平时在 Cursor 不开 `tmux`，可按 [AGENT_INSTALL.md](./AGENT_INSTALL.md) 顺手加一条 4 行 `keybindings.json` 快捷键。
 - **卸载托管块**：加 `--remove` 重新执行安装脚本即可。

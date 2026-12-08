@@ -30,7 +30,7 @@ Portable `bash` (`~/.bashrc`), macOS `zsh` (`~/.zshrc`), and cross-platform `tmu
 ## Portable `tmux` Features (`--with-tmux`)
 
 Defined in [easy-terminal.tmux.conf](./assets/easy-terminal.tmux.conf) + [tmux-copy-last-output](./scripts/tmux-copy-last-output) + [tmux-sys-monitor](./scripts/tmux-sys-monitor):
-- **Copy last command output (`Alt+y` or `Ctrl+b y`) / copy pane scrollback (`Ctrl+b Y`)**: slices between the last two `] ❯ ` prompt markers; writes via `pbcopy` on local macOS and OSC 52 (`tmux load-buffer -w -`) on Linux/SSH. Note: in macOS Terminal.app/iTerm2, `Ctrl+b y` works out of the box, while `Option+y` requires setting Option to `Esc+`.
+- **Copy last command output (`Alt+y`, macOS `Option+y`, or `Ctrl+b y`) / copy pane scrollback (`Ctrl+b Y`)**: slices between the last two `] ❯ ` prompt markers; writes via `pbcopy` on local macOS and OSC 52 (`tmux load-buffer -w -`) on Linux/SSH. Binds both `M-y` and `¥` (macOS default `Option+y` output in English input mode), so macOS users do not need to change Terminal.app/iTerm2/Cursor Option-key settings.
 - **Two-line bottom status monitor**: Forest Stone theme + mouse + `vi` copy mode (`v`/`y`/`Enter`); bottom line shows live CPU%, MEM, network `↑`/`↓M`, and disk usage on both **Linux** (`/proc` + `df`) and **macOS** (`top`/`vm_stat`/`netstat`), and auto-switches to remote **SSH Linux** stats (blue badge) when a pane runs `ssh` over an active `ControlMaster`.
 - **Cursor / VS Code integration**: `easy-terminal.zshrc` uses `add-zsh-hook precmd` so IDE shell integration stays intact; on Linux login shells (Cursor Remote-SSH), ensure `~/.bash_profile` sources `~/.bashrc`.
 

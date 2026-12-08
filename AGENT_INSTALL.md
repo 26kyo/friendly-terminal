@@ -2,12 +2,16 @@
 
 > Instructions for AI coding agents (Antigravity, Claude Code, Codex, Cursor, Windsurf, etc.) to install the `easy-terminal` skill and apply its terminal configuration on **local machines (macOS / Linux / WSL)** and **remote Linux/HPC servers** on behalf of the user.
 
-## Step 1: Confirm Scope with the User
+## Step 1: Confirm Scope & Habit Preferences with the User
 
-Before modifying shell rc files or remote hosts, confirm:
-1. **Targets**: local machine only, remote server(s), or both?
-2. **Modules**: shell config only (`~/.bashrc` / `~/.zshrc`), or full stack with `--with-tmux` (adds portable `~/.tmux.conf`, bottom live system monitor, and `Alt+y` / `Ctrl+b y` copy-last-output)?
-3. **Remote authorization**: if deploying to a remote host over SSH, confirm the exact SSH alias/host (`<host>`) before uploading or executing anything.
+Before modifying shell rc files, IDE keybindings, or remote hosts, explicitly confirm these items with the user:
+1. **Targets**: local machine only, remote server(s), or both? If deploying over SSH, confirm the exact SSH alias/host (`<host>`).
+2. **Modules**: shell config only (`~/.bashrc` / `~/.zshrc`), or full stack with `--with-tmux` (adds portable `~/.tmux.conf`, bottom live system monitor, and `Option+y` / `Alt+y` / `Ctrl+b y` copy-last-output)?
+3. **Habit impact check**:
+   - **Prompt (`PS1`)**: switches prompt to `[user@host /full/pwd] ❯ ` (required by `tmux-copy-last-output` to locate command boundaries). Warn if the user already uses Oh My Zsh / Starship / Powerlevel10k and confirm they are fine overriding it.
+   - **Safe overwrites**: `mv -i` and `cp -i` ask before overwriting existing files (`rm` is untouched on macOS unless `trash-put` is installed).
+   - **macOS `Option+y` in `tmux`**: works out of the box in English input mode via `¥` (`U+00A5`) without changing Terminal.app / iTerm2 / Cursor Option-key settings (preserves `Option+Left/Right` and Chinese `Shift+4` fullwidth `￥`).
+4. **Non-`tmux` Cursor / VS Code shortcut (optional)**: ask if the user also wants `Option+y` (`alt+y`) bound in Cursor / VS Code `keybindings.json` so copying last command output works even outside `tmux`.
 
 ## Step 2: Install the `easy-terminal` Skill Locally (Optional if User Only Wants Terminal Setup)
 
@@ -49,7 +53,16 @@ chmod +x "<SKILLS_DIR>/easy-terminal/scripts/"*
    - **If `--with-tmux` was used**: `"$HOME/.local/bin/tmux-sys-monitor" "$$" "bash"` (should print a formatted status line) and check `command -v tmux`.
 5. **macOS notes**:
    - Report optional Homebrew upgrades if missing (`brew install tmux coreutils fzf`) — do not install Homebrew packages without user confirmation.
-   - Remind the user: `Ctrl+b y` copies last command output out of the box (`Ctrl+b Y` copies pane scrollback); using `Option+y` directly requires setting Option to `Esc+` in Terminal.app / iTerm2.
+   - Inside `tmux`, `Option+y` (English input mode) and `Ctrl+b y` (any input mode) both copy last command output without changing Terminal.app / iTerm2 / Cursor Option-key settings (`Ctrl+b Y` copies pane scrollback).
+6. **Optional: Cursor / VS Code `Option+y` without `tmux`** (only if confirmed in Step 1):
+   - Merge the following entry into the user's `keybindings.json` (macOS Cursor: `~/Library/Application Support/Cursor/User/keybindings.json`; VS Code: `~/Library/Application Support/Code/User/keybindings.json`) without removing existing bindings:
+     ```json
+     {
+       "key": "alt+y",
+       "command": "workbench.action.terminal.copyLastCommandOutput",
+       "when": "terminalFocus"
+     }
+     ```
 
 ## Step 4: Apply on a Remote Linux / HPC Server
 
