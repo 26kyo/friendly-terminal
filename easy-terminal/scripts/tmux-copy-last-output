@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode="last"
+if [ "${1:-}" = "--all" ]; then
+  mode="all"
+  shift
+fi
+pane_id="${1:-}"
+
+capture_pane() {
+  local depth="$1"
+  if [ -n "$pane_id" ]; then
+    tmux capture-pane -p -J -S "-${depth}" -t "$pane_id"
+  else
+    tmux capture-pane -p -J -S "-${depth}"
+  fi
+}
+
+if [ "$mode" = "all" ]; then
+  output=$(
+    capture_pane 2000 | awk '
+      { lines[NR] = $0 }
+      END {
+        s = 1; while (s <= NR && lines[s] ~ /^[[:space:]]*$/) s++
+        e = NR; while (e >= s && lines[e] ~ /^[[:space:]]*$/) e--
+        if (s > e) exit 1
+        for (i = s; i <= e; i++) print lines[i]
+      }
+    '
+  ) || {
+    tmux display-message "Pane buffer is empty"
+    exit 0
+  }
+else
+  output=$(
+    capture_pane 500 | awk '
+      /\] ❯($| )/ { n++; idx[n] = NR }
+      { lines[NR] = $0 }
+      END {
+        if (n < 2) exit 1
+        start = idx[n - 1] + 1
+        end = idx[n] - 1
+        if (start > end) exit 2
+        for (i = start; i <= end; i++) print lines[i]
+      }
+    '
+  ) || {
+    tmux display-message "No previous command output to copy"
+    exit 0
+  }
+fi
+
+if [ "$(uname -s)" = "Darwin" ] && [ -z "${SSH_TTY:-}${SSH_CONNECTION:-}" ] && command -v pbcopy >/dev/null 2>&1; then
+  printf '%s\n' "$output" | pbcopy
+  printf '%s\n' "$output" | tmux load-buffer -
+else
+  printf '%s\n' "$output" | tmux load-buffer -w - 2>/dev/null || printf '%s\n' "$output" | tmux load-buffer -
+fi
+
+line_count=$(printf '%s\n' "$output" | wc -l | tr -d ' ')
+if [ "$mode" = "all" ]; then
+  tmux display-message "Copied ${line_count} line(s) of pane buffer"
+else
+  tmux display-message "Copied ${line_count} line(s) of last output"
+fi

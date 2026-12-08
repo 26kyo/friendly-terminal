@@ -1,0 +1,9 @@
+# Temp / backup files
+*.tmp
+*.bak
+*.bak.easy-terminal
+
+# OS / editors
+.DS_Store
+Thumbs.db
+*~

@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+set -u
+
+PANE_PID="${1:-}"
+PANE_CMD="${2:-}"
+
+COLLECT_LINUX_CMD='
+hostname -s 2>/dev/null || hostname
+awk '\''/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5; exit}'\'' /proc/stat
+awk '\''/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{if(!a) a=f+b+c; print t+0, (t-a)+0}'\'' /proc/meminfo
+awk '\''NR>2{gsub(/:/," "); if($1!="lo"){rx+=$2; tx+=$10}} END{printf "%.0f %.0f\n", rx+0, tx+0}'\'' /proc/net/dev
+df -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | awk '\''NR>1 && $6 !~ /^\/(usr\/lib\/wsl|init|snap|run|sys|dev)/ {m=$6; if(m ~ /^\/mnt\/[a-z]$/){m=toupper(substr(m,6,1))} printf "%s:%s ", m, $5} END{print ""}'\''
+'
+
+collect_darwin() {
+    hostname -s 2>/dev/null || hostname
+    top -l 1 -n 0 2>/dev/null | awk '/CPU usage/ {printf "%.0f%%\n", $3 + $5; found=1; exit} END{if(!found) print "--%"}'
+    local mem_tot_kb psize mem_used_kb
+    mem_tot_kb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 ))
+    psize=$(pagesize 2>/dev/null || echo 4096)
+    mem_used_kb=$(vm_stat 2>/dev/null | awk -v p="$psize" '/Pages wired down|Pages active|Pages occupied by compressor/ {gsub(/\./,"",$NF); s+=$NF} END{printf "%.0f", (s*p)/1024}')
+    printf '%s %s\n' "${mem_tot_kb:-0}" "${mem_used_kb:-0}"
+    netstat -ibn 2>/dev/null | awk 'NR>1 && $1 !~ /^lo/ && $3 ~ /^<Link#/ {rx+=$(NF-4); tx+=$(NF-1)} END{printf "%.0f %.0f\n", rx+0, tx+0}'
+    df -P / 2>/dev/null | awk 'NR==2 {printf "%s:%s\n", $6, $5}'
+}
+
+run_with_timeout() {
+    local sec="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$sec" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$sec" "$@"
+    else
+        "$@"
+    fi
+}
+
+find_ssh_pid() {
+    [ -n "$PANE_PID" ] || return 1
+    ps -eo pid=,ppid=,comm= 2>/dev/null | awk -v root="$PANE_PID" '
+        { p[$1]=$2; c[$1]=$3; ch[$2]=ch[$2] " " $1 }
+        END {
+            q[1]=root; head=1; tail=1
+            while (head <= tail) {
+                cur=q[head++]
+                if (c[cur] ~ /(^|\/)ssh$/) { print cur; exit 0 }
+                n=split(ch[cur], a, " ")
+                for (i=1; i<=n; i++) if (a[i] != "") q[++tail]=a[i]
+            }
+            exit 1
+        }
+    '
+}
+
+resolve_ssh_conn() {
+    local ssh_pid="$1"
+    local -a args=() g_opts=()
+    local next_mode=0 target="" arg
+
+    if [ -r "/proc/$ssh_pid/cmdline" ]; then
+        while IFS= read -r arg; do
+            args+=("$arg")
+        done < <(tr '\0' '\n' < "/proc/$ssh_pid/cmdline")
+    else
+        local cmdline
+        cmdline=$(ps -p "$ssh_pid" -o args= 2>/dev/null || true)
+        [ -n "$cmdline" ] || return 1
+        read -r -a args <<< "$cmdline"
+    fi
+
+    for arg in "${args[@]:1}"; do
+        if [ "$next_mode" -eq 1 ]; then
+            g_opts+=("$arg")
+            next_mode=0
+            continue
+        elif [ "$next_mode" -eq 2 ]; then
+            next_mode=0
+            continue
+        fi
+        case "$arg" in
+            -F|-l|-p|-o|-S|-i) g_opts+=("$arg"); next_mode=1 ;;
+            -F*|-l*|-p*|-o*|-S*|-i*) g_opts+=("$arg") ;;
+            -[BbcDEeIJLmOQRSWw]) next_mode=2 ;;
+            -*) ;;
+            *) target="$arg"; break ;;
+        esac
+    done
+    [ -n "$target" ] || return 1
+
+    local ctl_path="" host_name="$target" k v
+    while IFS=' ' read -r k v; do
+        case "$k" in
+            controlpath) ctl_path="$v" ;;
+            hostname) host_name="$v" ;;
+        esac
+    done < <(ssh -G ${g_opts[@]+"${g_opts[@]}"} "$target" 2>/dev/null)
+
+    [ -n "$ctl_path" ] && [ "$ctl_path" != "none" ] && [ -S "$ctl_path" ] || return 1
+    run_with_timeout 1 ssh -S "$ctl_path" -O check "$target" >/dev/null 2>&1 || return 1
+    printf '%s\t%s\t%s\n' "$target" "$ctl_path" "$host_name"
+}
+
+render_bar() {
+    local mode="$1" key="$2" raw="$3"
+    local now state_file prev_ts=0 prev_ctot=0 prev_cidle=0 prev_rx=0 prev_tx=0
+    now=$(date +%s)
+    state_file="/tmp/tmux-sysmon-${UID}-${key}.state"
+    if [ -r "$state_file" ]; then
+        read -r prev_ts prev_ctot prev_cidle prev_rx prev_tx < "$state_file" || true
+    fi
+
+    local host cpu_line mem_tot mem_used rx tx disks
+    {
+        IFS= read -r host
+        IFS= read -r cpu_line
+        IFS=' ' read -r mem_tot mem_used
+        IFS=' ' read -r rx tx
+        IFS= read -r disks
+    } <<< "$raw"
+
+    local ctot=0 cidle=0 cpu_str="--%" net_up="--" net_dn="--"
+    if [[ "$cpu_line" == *%* ]]; then
+        cpu_str="$cpu_line"
+    else
+        read -r ctot cidle <<< "$cpu_line"
+    fi
+
+    local dt=$((now - prev_ts))
+    if [ "$prev_ts" -gt 0 ] && [ "$dt" -gt 0 ]; then
+        if [ "$ctot" -gt 0 ]; then
+            local dc=$((ctot - prev_ctot))
+            local di=$((cidle - prev_cidle))
+            if [ "$dc" -gt 0 ]; then
+                local cpu_pct=$(( (dc - di) * 100 / dc ))
+                [ "$cpu_pct" -lt 0 ] && cpu_pct=0
+                [ "$cpu_pct" -gt 100 ] && cpu_pct=100
+                cpu_str="${cpu_pct}%"
+            fi
+        fi
+        local drx=$((rx - prev_rx)) dtx=$((tx - prev_tx))
+        [ "$drx" -lt 0 ] && drx=0
+        [ "$dtx" -lt 0 ] && dtx=0
+        net_dn=$(awk -v b="$drx" -v t="$dt" 'BEGIN{printf "%.1f", (b*8)/(t*1000000)}')
+        net_up=$(awk -v b="$dtx" -v t="$dt" 'BEGIN{printf "%.1f", (b*8)/(t*1000000)}')
+    fi
+
+    local mem_str
+    mem_str=$(awk -v u="$mem_used" -v t="$mem_tot" 'BEGIN{if(t<=0){print "--"; exit} tg=t/1048576; printf (tg>=100 ? "%.1f/%.0fG" : "%.1f/%.1fG"), u/1048576, tg}')
+
+    local disk_fmt="" item mp pct pct_num col
+    for item in $disks; do
+        mp="${item%:*}"
+        pct="${item##*:}"
+        pct_num="${pct%\%}"
+        if [[ "$mp" == /boot* ]] && [ "${pct_num:-0}" -lt 80 ] 2>/dev/null; then
+            continue
+        fi
+        if [ "${pct_num:-0}" -ge 90 ] 2>/dev/null; then
+            col="#[fg=#E06C75,bold]"
+        elif [ "${pct_num:-0}" -ge 80 ] 2>/dev/null; then
+            col="#[fg=#E5A93C,bold]"
+        else
+            col="#[fg=#EAE6DA]"
+        fi
+        disk_fmt+="${col}${mp}:${pct}#[default] "
+    done
+    disk_fmt="${disk_fmt% }"
+
+    local badge cpu_col="#A9CF8C" cpu_num="${cpu_str%\%}"
+    if [ "$mode" = "ssh" ]; then
+        badge="#[bg=#569CD6,fg=#131814,bold] ${host} #[default]"
+    else
+        badge="#[bg=#8FB573,fg=#131814,bold] ${host} #[default]"
+    fi
+    if [ "$cpu_num" != "--" ] && [ "$cpu_num" -ge 90 ] 2>/dev/null; then
+        cpu_col="#E06C75,bold"
+    elif [ "$cpu_num" != "--" ] && [ "$cpu_num" -ge 80 ] 2>/dev/null; then
+        cpu_col="#E5A93C,bold"
+    fi
+
+    local sep="#[fg=#6E7D6B]│#[default]"
+    local line="${badge} #[fg=${cpu_col}]CPU ${cpu_str}#[default] ${sep} #[fg=#EAE6DA]MEM ${mem_str}#[default] ${sep} #[fg=#73B8A6]↑${net_up} #[fg=#7AA2F7]↓${net_dn}M#[default] ${sep} ${disk_fmt}"
+
+    {
+        printf '%s %s %s %s %s\n' "$now" "$ctot" "$cidle" "$rx" "$tx"
+        printf '%s\n' "$line"
+    } > "${state_file}.tmp" && mv -f "${state_file}.tmp" "$state_file"
+
+    printf '%s' "$line"
+}
+
+check_cache() {
+    local key="$1" max_age="$2"
+    local state_file="/tmp/tmux-sysmon-${UID}-${key}.state"
+    [ -r "$state_file" ] || return 1
+    local prev_ts _rest cached_line now
+    {
+        IFS=' ' read -r prev_ts _rest
+        IFS= read -r cached_line
+    } < "$state_file" || return 1
+    now=$(date +%s)
+    if [ -n "$cached_line" ] && [ $((now - prev_ts)) -lt "$max_age" ]; then
+        printf '%s' "$cached_line"
+        return 0
+    fi
+    return 1
+}
+
+main() {
+    local ssh_pid conn="" target="" ctl_path="" host_name=""
+    if ssh_pid=$(find_ssh_pid); then
+        conn=$(resolve_ssh_conn "$ssh_pid" || true)
+    fi
+
+    if [ -n "$conn" ]; then
+        IFS=$'\t' read -r target ctl_path host_name <<< "$conn"
+        local key="ssh_${host_name//[^a-zA-Z0-9._-]/_}"
+        check_cache "$key" 4 && return 0
+        local raw
+        if raw=$(run_with_timeout 3 ssh -S "$ctl_path" -o BatchMode=yes -o ConnectTimeout=2 "$target" "$COLLECT_LINUX_CMD" 2>/dev/null) && [ -n "$raw" ]; then
+            render_bar "ssh" "$key" "$raw"
+            return 0
+        fi
+        printf '#[bg=#E5A93C,fg=#131814,bold] SSH %s #[default] #[fg=#E5A93C](unreachable)#[default]' "$host_name"
+        return 0
+    fi
+
+    local key="local"
+    check_cache "$key" 2 && return 0
+    local raw
+    if [ "$(uname -s)" = "Darwin" ]; then
+        raw=$(collect_darwin 2>/dev/null) || return 1
+    else
+        raw=$(sh -c "$COLLECT_LINUX_CMD" 2>/dev/null) || return 1
+    fi
+    render_bar "local" "$key" "$raw"
+}
+
+main
